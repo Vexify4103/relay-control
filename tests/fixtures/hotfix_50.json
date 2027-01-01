@@ -1,0 +1,138 @@
+{
+ "success": 1,
+ "data": {
+  "slug": "star-citizen-alpha-5-0-live-hotfix-central",
+  "subject": "Star Citizen Alpha 5.0 LIVE - Hotfix Central (Updated 12.23.2026)",
+  "time_created": 1797867301,
+  "content_blocks": [
+   {
+    "id": 1,
+    "type": "text",
+    "data": {
+     "blocks": [
+      {
+       "text": "Hi Everyone!"
+      },
+      {
+       "text": ""
+      },
+      {
+       "text": "Time again for another Hotfix Central thread to keep you all up to date on things going on outside of the normal patch cycle in SC Alpha 5.0 LIVE!"
+      },
+      {
+       "text": "This will be a living document of all the hotfixes applied to the current LIVE environment, along with dates as a timeline and when the HOTFIX channel is open and closed."
+      },
+      {
+       "text": ""
+      },
+      {
+       "text": ""
+      },
+      {
+       "text": "Current 5.0 LIVE Status | 12.23.2026"
+      },
+      {
+       "text": "https://status.robertsspaceindustries.com/"
+      },
+      {
+       "text": "https://robertsspaceindustries.com/en/comm-link/Patch-Notes/21486-Star-Citizen-Alpha-50"
+      },
+      {
+       "text": "https://issue-council.robertsspaceindustries.com/projects/STAR-CITIZEN"
+      },
+      {
+       "text": "Status: Hotfix Channel Currently CLOSED"
+      },
+      {
+       "text": "Latest LIVE Client CL: 13486822"
+      },
+      {
+       "text": "Latest LIVE DGS CL: 13468618 (13486822 DGS hotfix on select shards for testing)"
+      },
+      {
+       "text": ""
+      },
+      {
+       "text": "► 12.23.2026: 5.0 LIVE Hotfixing - CL 13486822 Further Client/DGS/Hybrid"
+      },
+      {
+       "text": "We are currently testing candidate fixes for the following issues. 13486822 Client hotfix is now on the LIVE channel while we still test DGS/Hybrid fixes on select servers."
+      },
+      {
+       "text": "Client: Fixed 1 client crash related to moving cargo boxes"
+      },
+      {
+       "text": "Client: Further Genesis Performance Improvements from Will Hain"
+      },
+      {
+       "text": "Client: Low SQB G-resistance and no crosshair or hitmarkers with the Luminalia event loadout"
+      },
+      {
+       "text": "Server: 3 of the top DGS crash fixes along with a Deadlock fix"
+      },
+      {
+       "text": "Server: PU - Nyx - Levski / Service Stations (PA) - AI / Location - Social AI - Social AI are found in a cowering / threatened state after witnessing a player forcibly respawn (backspace)"
+      },
+      {
+       "text": "Server: Multivehicle - PU - Vehicles - Vehicle Feature Docking / Nested - Attempting to undock when the parent is landed will result in all further undocking requests to fail"
+      },
+      {
+       "text": "Client + Server: PU - Stanton - Orison - Locations / Planet Tech - Ships are taking longer to exit Orison's atmosphere due to slow speed"
+      },
+      {
+       "text": "Client + Server: PU - Nyx - Battaglia - Mission / Content / BattagliaStory - Blinding Hope's Data Drive Cannot be inserted into the Server Box"
+      },
+      {
+       "text": "Client + Server: Adagio Ship Salvage contract giving same location to player on each instance"
+      },
+      {
+       "text": ""
+      },
+      {
+       "text": "► 12.21.2026: 5.0 LIVE Hotfixing - DGS Only 13478997"
+      },
+      {
+       "text": "DGS Hotfix currently starting to canary to some shards for testing. If the build validates overnight, we will start rolling it out to further shards."
+      },
+      {
+       "text": "PU - Multiple Locations - Hangars / ATC / Instanced Interiors - Queued player is not granted the hangar gateway when the current hangar is torn down as its doors close; queue stalls until another player joins it"
+      },
+      {
+       "text": "PU - Starchitect - Some turrets not waking up to aim and fire"
+      },
+      {
+       "text": "PU - Nyx - Nyx 1 - Starchitect Missions - Red Wind Linehaul - Missions / Locations - Upon navigating to pick up location the contracted cargo is not present"
+      },
+      {
+       "text": "PU - Mission Feature / Freight Elevator - Freight elevators not accepting contracted cargo if there is more than one active contract for the same destination"
+      },
+      {
+       "text": ""
+      },
+      {
+       "text": "We are expecting possible client side and further server hotfixes later this week"
+      },
+      {
+       "text": ""
+      },
+      {
+       "text": ""
+      },
+      {
+       "text": ""
+      },
+      {
+       "text": "Using the HOTFIX channel"
+      },
+      {
+       "text": "The HOTFIX channel will become available for periods of time when the client-side of the game needs the hotfix. This channel will point to the LIVE environment and using this will retain and add progress to your LIVE account as if you were playing normally."
+      },
+      {
+       "text": "The best way to play on the HOTFIX channel, when one is available, is to rename your LIVE folder to HOTFIX and verify using the HOTFIX channel on the launcher. Reverse this process to go back to LIVE once it is released or you would like to stop using this channel."
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

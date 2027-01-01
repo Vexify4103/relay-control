@@ -1,0 +1,52 @@
+[Unit]
+Description=Relay Control Discord bot
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+DynamicUser=yes
+LoadCredential=env:/etc/relay-control/env
+Environment=STATE_FILE=/var/lib/relay-control/state.json
+WorkingDirectory=/var/lib/relay-control
+ExecStart=/opt/relay-control/relay-control --env %d/env
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=25
+StateDirectory=relay-control
+StateDirectoryMode=0700
+UMask=0077
+
+# The memory cgroup is off on the Pi, so LimitDATA is the limit that works.
+# The bot holds up to 50 MB of relayed files in memory, twice while sending.
+CPUQuota=50%
+LimitDATA=256M
+TasksMax=16
+Nice=10
+OOMScoreAdjust=500
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -1,5 +1,9 @@
-node_modules
+/target
 .env
-.pnpm-store
-npm-debug.log*
-pnpm-debug.log*
+state.json
+state.tmp
+state.bad
+relay.json
+relay.tmp
+relay.bad
+node_modules
