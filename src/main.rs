@@ -1,4 +1,5 @@
 mod config;
+mod icons;
 mod publish;
 mod relay;
 mod render;
@@ -6,14 +7,19 @@ mod rsi;
 mod storage;
 mod tracker;
 
-use std::{env, rc::Rc, time::Duration};
+use std::{
+    env,
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use tokio::{sync::mpsc, task::LocalSet};
 use twilight_gateway::{
     CloseFrame, ConfigBuilder, Event, EventTypeFlags, Intents, Shard, ShardId, StreamExt as _,
 };
-use twilight_http::Client;
+use twilight_http::{Client, Response, response::ResponseFuture};
 use twilight_model::gateway::{
     payload::outgoing::update_presence::UpdatePresencePayload,
     presence::{ActivityType, MinimalActivity, Status},
@@ -62,7 +68,7 @@ async fn main() -> Result<()> {
     if command == "dry-run" {
         let state = tracker::read_once(&web).await;
         println!("{}", serde_json::to_string_pretty(&state)?);
-        let panel = render::panel(&state, tracker::now());
+        let panel = render::panel(&state, &icons::Icons::default(), tracker::now());
         println!("{}", serde_json::to_string_pretty(&panel)?);
         return Ok(());
     }
@@ -186,6 +192,27 @@ pub fn status_code(error: &twilight_http::Error) -> Option<u16> {
     match error.kind() {
         twilight_http::error::ErrorType::Response { status, .. } => Some(status.get()),
         _ => None,
+    }
+}
+
+/// Sends a request one time. On its own, twilight repeats a refused request every
+/// second or two, for as long as Discord refuses it. In announcement channels that
+/// took up to 15 minutes, in which nothing else was checked.
+pub async fn once<T: Unpin>(
+    request: impl IntoFuture<IntoFuture = ResponseFuture<T>>,
+) -> Result<Response<T>, twilight_http::Error> {
+    let mut request = request.into_future();
+    let sent = AtomicBool::new(false);
+    request.set_pre_flight(move || !sent.swap(true, Ordering::Relaxed));
+    request.await
+}
+
+pub fn explain(error: twilight_http::Error) -> anyhow::Error {
+    match error.kind() {
+        twilight_http::error::ErrorType::RequestCanceled => {
+            anyhow::anyhow!("Discord's write limit for this channel is reached")
+        }
+        _ => error.into(),
     }
 }
 

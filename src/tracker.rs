@@ -16,7 +16,9 @@ use twilight_model::{
 
 use crate::{
     config::TrackerConfig,
-    log_info, log_warn,
+    explain,
+    icons::{self, Icons},
+    log_info, log_warn, once,
     publish::publish_later,
     render,
     rsi::{self, Component, ComponentStatus, Incident, Observed, Patches, Status, Version},
@@ -26,10 +28,13 @@ use crate::{
 const STATUS_INTERVAL: Duration = Duration::from_secs(60);
 const PATCH_INTERVAL: i64 = 120;
 const INCIDENT_INTERVAL: i64 = 6 * 3600;
-/// The panel is edited on every change, and this often to refresh "checked".
-const PANEL_INTERVAL: i64 = 300;
+/// The panel is edited on every change, and this often to show that the bot is
+/// alive. Discord limits writes in announcement channels, and alerts need them too.
+const PANEL_INTERVAL: i64 = 900;
 /// A change older than this is no longer news.
 const ALERT_MAX_AGE: i64 = 24 * 3600;
+/// Older data than this gets a warning in the panel.
+pub const STALE_AFTER: i64 = 900;
 /// After a longer gap, "now" is a wrong guess for when a change happened.
 const LIVE_WINDOW: i64 = 1800;
 
@@ -219,6 +224,12 @@ fn advance(previous: Option<&Channel>, seen: &Observed, at: i64) -> (Channel, Op
 }
 
 impl State {
+    /// Whether the patch notes and the service status are too old to trust.
+    pub fn stale(&self, now: i64) -> (bool, bool) {
+        let stale = |at: i64| now - at > STALE_AFTER;
+        (stale(self.patches_checked), stale(self.status_checked))
+    }
+
     fn apply_patches(&mut self, patches: &Patches, now: i64) {
         let watching = now - self.patches_checked < LIVE_WINDOW;
         let before = self.channels.clone();
@@ -400,8 +411,11 @@ pub async fn run(
     let mut state: State = storage::load(&config.state_file)?;
     storage::try_save(&config.state_file, &state)?;
     let mut sources = Sources::default();
-    let (mut alerts, mut panel) = (Health::default(), Health::default());
+    let (mut alerts, mut panel, mut drawings) = <(Health, Health, Health)>::default();
+    let mut own_icons = None;
     let mut panel_edited = 0;
+    let mut refresh = true;
+    let mut stale = (false, false);
 
     let mut timer = tokio::time::interval(STATUS_INTERVAL);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -419,10 +433,19 @@ pub async fn run(
             post_alerts(discord, config, &mut state).await,
         );
 
-        let refresh = changed || now() - panel_edited >= PANEL_INTERVAL;
-        let result = update_panel(discord, config, &mut state, refresh).await;
+        // Stays set until an edit succeeds.
+        refresh |= changed || now() - panel_edited >= PANEL_INTERVAL;
+        let was_stale = std::mem::replace(&mut stale, state.stale(now()));
+        refresh |= was_stale != stale;
+        if own_icons.is_none() && config.panel_channel.is_some() {
+            own_icons = drawings.check("Loading the icons", icons::load(discord).await);
+            refresh |= own_icons.is_some();
+        }
+        let icons = own_icons.clone().unwrap_or_default();
+        let result = update_panel(discord, config, &mut state, &icons, refresh).await;
         if panel.check("Updating the panel", result) == Some(true) {
             panel_edited = now();
+            refresh = false;
             storage::save(&config.state_file, &state);
         }
     }
@@ -441,13 +464,15 @@ async fn post_alerts(
         let mut posted = None;
         if now() - at < ALERT_MAX_AGE {
             let alert = render::alert(event, *at, config.announce_role);
-            let result = discord
-                .create_message(channel)
-                .content(&alert.content)
-                .embeds(&alert.embeds)
-                .components(&alert.components)
-                .allowed_mentions(Some(&alert.mentions))
-                .await;
+            let result = once(
+                discord
+                    .create_message(channel)
+                    .content(&alert.content)
+                    .embeds(&alert.embeds)
+                    .components(&alert.components)
+                    .allowed_mentions(Some(&alert.mentions)),
+            )
+            .await;
             match result {
                 Ok(response) => {
                     log_info!("Alert posted: {}", alert.content);
@@ -457,7 +482,7 @@ async fn post_alerts(
                 Err(error) if status_code(&error) == Some(400) => {
                     log_warn!("Alert refused by Discord: {error}, {event:?}");
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(explain(error)),
             }
         } else {
             log_warn!("Alert dropped, too old: {event:?}");
@@ -482,6 +507,7 @@ async fn update_panel(
     discord: &Client,
     config: &TrackerConfig,
     state: &mut State,
+    icons: &Icons,
     refresh: bool,
 ) -> Result<bool> {
     let Some(channel) = config.panel_channel else {
@@ -493,7 +519,11 @@ async fn update_panel(
     }
 
     if let Some(message) = state.panel_message {
-        let newest = discord.channel(channel).await?.model().await?;
+        let newest = once(discord.channel(channel))
+            .await
+            .map_err(explain)?
+            .model()
+            .await?;
         let is_last = newest
             .last_message_id
             .is_none_or(|newest| newest.get() <= message.get());
@@ -501,34 +531,41 @@ async fn update_panel(
             return Ok(false);
         }
         let result = if is_last {
-            discord
-                .update_message(channel, message)
-                .flags(render::PANEL_FLAGS)
-                .components(Some(&render::panel(state, now())))
+            once(
+                discord
+                    .update_message(channel, message)
+                    .flags(render::PANEL_FLAGS)
+                    .components(Some(&render::panel(state, icons, now()))),
+            )
+            .await
+            .map(|_| ())
+        } else {
+            once(discord.delete_message(channel, message))
                 .await
                 .map(|_| ())
-        } else {
-            discord.delete_message(channel, message).await.map(|_| ())
         };
         match result {
             Ok(()) if is_last => return Ok(true),
             // 404: someone deleted the panel, or the channel setting changed.
             Ok(()) => {}
             Err(error) if status_code(&error) == Some(404) => {}
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(explain(error)),
         }
         state.panel_message = None;
         storage::save(&config.state_file, state);
     }
 
     // Moving the panel is not news, so it must not notify anyone.
-    let message = discord
-        .create_message(channel)
-        .flags(render::PANEL_FLAGS | MessageFlags::SUPPRESS_NOTIFICATIONS)
-        .components(&render::panel(state, now()))
-        .await?
-        .model()
-        .await?;
+    let message = once(
+        discord
+            .create_message(channel)
+            .flags(render::PANEL_FLAGS | MessageFlags::SUPPRESS_NOTIFICATIONS)
+            .components(&render::panel(state, icons, now())),
+    )
+    .await
+    .map_err(explain)?
+    .model()
+    .await?;
     state.panel_message = Some(message.id);
     Ok(true)
 }
@@ -560,7 +597,10 @@ pub async fn preview(
         .map(|event| (now(), event))
         .collect();
     post_alerts(discord, &config, &mut state).await?;
-    update_panel(discord, &config, &mut state, true).await?;
+    let icons = Health::default()
+        .check("Loading the icons", icons::load(discord).await)
+        .unwrap_or_default();
+    update_panel(discord, &config, &mut state, &icons, true).await?;
     let _ = std::fs::remove_file(&config.state_file);
     Ok(())
 }
@@ -759,6 +799,41 @@ mod tests {
         let platform = &state.components[&Component::Platform];
         assert_eq!(platform.incident, None);
         assert_eq!(platform.last_incident, Some(T0 + 60));
+    }
+
+    /// Discord's answer when an announcement channel gets too many writes.
+    #[tokio::test]
+    async fn a_refused_write_is_not_repeated() {
+        use std::{
+            io::{Read, Write},
+            sync::atomic::Ordering,
+        };
+        const BODY: &str = r#"{"message":"write limit","retry_after":79.5,"code":20028}"#;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap().to_string();
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = requests.clone();
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                counter.fetch_add(1, Ordering::Relaxed);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 429 Too Many Requests\r\ncontent-length: {}\r\nconnection: close\r\n\
+                     retry-after: 1\r\nx-ratelimit-scope: shared\r\nx-ratelimit-bucket: a\r\n\r\n{BODY}",
+                    BODY.len()
+                );
+            }
+        });
+
+        crate::install_tls();
+        let discord = Client::builder().proxy(address, true).build();
+        let request = once(discord.delete_message(Id::new(1), Id::new(2)));
+        let result = tokio::time::timeout(Duration::from_secs(5), request).await;
+        let error = result.expect("must give up").unwrap_err();
+        assert!(explain(error).to_string().contains("write limit"));
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
     }
 
     #[test]

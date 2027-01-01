@@ -4,8 +4,7 @@ use twilight_model::{
     channel::message::{
         AllowedMentions, Component, Embed, MessageFlags,
         component::{
-            ActionRow, Button, ButtonStyle, Container, Section, Separator, SeparatorSpacingSize,
-            TextDisplay,
+            ActionRow, Button, ButtonStyle, Section, Separator, SeparatorSpacingSize, TextDisplay,
         },
         embed::{EmbedField, EmbedFooter},
     },
@@ -14,6 +13,7 @@ use twilight_model::{
 };
 
 use crate::{
+    icons::Icons,
     rsi::{self, Incident, Status, Version},
     tracker::{Channel, ChannelId, ComponentState, Event, PatchChange, Release, State},
 };
@@ -26,8 +26,6 @@ const AMBER: u32 = 0xFA_A6_1A;
 const RED: u32 = 0xED_42_45;
 const GRAY: u32 = 0xB5_BA_C1;
 
-/// Older data than this gets a warning in the panel.
-const STALE_AFTER: i64 = 900;
 const LAUNCHER_TIP: &str = "-# Tip: Can't see the update? Try restarting your RSI Launcher.";
 
 pub struct Alert {
@@ -39,108 +37,165 @@ pub struct Alert {
 
 // ------------------------------------------------------------------ panel
 
-pub fn panel(state: &State, now: i64) -> Vec<Component> {
-    let channels = &state.channels;
-    let mut items = vec![text("## Star Citizen Status".into()), separator()];
-
-    items.extend([
-        channel_row(ChannelId::Live, channels.live.as_ref()),
-        channel_row(ChannelId::Hotfix, channels.hotfix.as_ref()),
-        channel_row(ChannelId::Ptu, channels.ptu.as_ref()),
+pub fn panel(state: &State, icons: &Icons, now: i64) -> Vec<Component> {
+    let (old_patches, old_status) = state.stale(now);
+    let (icon, headline) = headline(state, icons, old_status);
+    let mut items = vec![
+        text(format!("## {icon} {headline}\n-# Star Citizen status")),
         separator(),
-    ]);
-    items.extend(
-        rsi::Component::ALL
-            .into_iter()
-            .map(|component| component_row(component, state.components.get(&component))),
-    );
+    ];
+
+    let channels = &state.channels;
+    let versions = [
+        channel_row(ChannelId::Live, channels.live.as_ref(), icons),
+        channel_row(ChannelId::Hotfix, channels.hotfix.as_ref(), icons),
+        channel_row(ChannelId::Ptu, channels.ptu.as_ref(), icons),
+    ];
+    let services = rsi::Component::ALL.map(|component| {
+        service_row(
+            component,
+            state.components.get(&component),
+            icons,
+            old_status,
+        )
+    });
+    // A problem is the first thing people look for.
+    if problems(state).is_empty() {
+        items.extend(versions);
+        items.push(separator());
+        items.extend(services);
+    } else {
+        items.extend(services);
+        items.push(separator());
+        items.extend(versions);
+    }
     items.push(separator());
 
-    let checked = |label: &str, at: i64| match at {
-        0 => format!("⚠️ {label} not available yet"),
-        at if now - at > STALE_AFTER => format!("⚠️ {label} last checked {}", relative(at)),
-        at => format!("{label} checked {}", relative(at)),
-    };
-    items.push(text(format!(
-        "-# {} · {}",
-        checked("Patches", state.patches_checked),
-        checked("Status", state.status_checked)
-    )));
-
-    let worst = state
-        .components
-        .values()
-        .map(|component| component.status)
-        .max();
-    vec![Component::Container(Container {
-        accent_color: Some(Some(worst.map_or(GRAY, status_color))),
-        components: items,
-        id: None,
-        spoiler: None,
-    })]
+    items.push(text(if old_patches || old_status {
+        let checked = |label: &str, at: i64, old: bool| match at {
+            0 => format!("⚠️ {label} not available yet"),
+            at if old => format!("⚠️ {label} last checked {}", relative(at)),
+            at => format!("{label} checked {}", relative(at)),
+        };
+        format!(
+            "-# {} · {}",
+            checked("Patch notes", state.patches_checked, old_patches),
+            checked("Service status", state.status_checked, old_status)
+        )
+    } else {
+        // Edits are limited, so the panel is refreshed less often than it checks.
+        format!(
+            "-# Checked every 2 minutes · panel refreshed {}",
+            relative(now)
+        )
+    }));
+    items
 }
 
-fn channel_row(id: ChannelId, channel: Option<&Channel>) -> Component {
+/// The services that do not work normally, worst first.
+fn problems(state: &State) -> Vec<(rsi::Component, Status)> {
+    let mut problems: Vec<_> = state
+        .components
+        .iter()
+        .map(|(component, state)| (*component, state.status))
+        .filter(|(_, status)| *status != Status::Operational)
+        .collect();
+    problems.sort_by_key(|(_, status)| std::cmp::Reverse(*status));
+    problems
+}
+
+/// Answers "can I play?" in one line. Never claims more than the bot knows.
+fn headline<'a>(state: &State, icons: &'a Icons, stale: bool) -> (&'a str, String) {
+    let problems = problems(state);
+    if stale || (problems.is_empty() && state.components.len() < rsi::Component::ALL.len()) {
+        return (&icons.closed, "Service status unknown".into());
+    }
+    let Some((_, worst)) = problems.first() else {
+        return (&icons.ok, "All systems operational".into());
+    };
+    let phrase = |status| match status {
+        Status::Operational => "operational",
+        Status::Maintenance => "under maintenance",
+        Status::Degraded => "degraded",
+        Status::Outage => "offline",
+    };
+    let text = problems
+        .iter()
+        .map(|(component, status)| format!("{} is {}", component.name(), phrase(*status)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    (service_icon(*worst, icons), text)
+}
+
+fn channel_row(id: ChannelId, channel: Option<&Channel>, icons: &Icons) -> Component {
     let name = id.name();
     let Some(channel) = channel else {
-        return row(
-            format!("⚪ **`{name}`**\n-# unknown"),
-            disabled("No patch notes"),
-        );
+        return text(format!("### {} {name}\n-# Unknown", icons.closed));
     };
     let changed = relative(channel.changed_at);
     if channel.open {
-        let mut details = Vec::new();
-        if let Some(build) = channel.build {
-            details.push(format!("Build `{build}`"));
-        }
+        let mut details = vec![format!("Updated {changed}")];
         details.extend(channel.audience.clone());
-        details.push(format!("updated {changed}"));
+        details.extend(channel.build.map(|build| format!("build {build}")));
         row(
             format!(
-                "🟢 **`{name}`  `v{}`**\n-# {}",
+                "### {} {name} {}\n-# {}",
+                icons.open,
                 channel.version,
                 details.join(" · ")
             ),
             link("Patch notes", &channel.url),
         )
     } else {
+        let content = format!("### {} {name} closed\n-# {changed}", icons.closed);
         // The hotfix post stays current while the channel is closed. PTU posts do not.
-        let button = if id == ChannelId::Hotfix {
-            link("Patch notes", &channel.url)
+        if id == ChannelId::Hotfix {
+            row(content, link("Patch notes", &channel.url))
         } else {
-            disabled("No patch notes")
-        };
-        row(format!("⚪ **`{name}`**\n-# closed · {changed}"), button)
+            text(content)
+        }
     }
 }
 
-fn component_row(component: rsi::Component, state: Option<&ComponentState>) -> Component {
-    let name = component.name();
+fn service_row(
+    service: rsi::Component,
+    state: Option<&ComponentState>,
+    icons: &Icons,
+    stale: bool,
+) -> Component {
+    let name = service.name();
     let Some(state) = state else {
-        return row(
-            format!("⚪ **{name}**: Unknown"),
-            disabled("No current incident"),
-        );
+        return text(format!("### {} {name}\n-# Unknown", icons.closed));
+    };
+    let (icon, prefix) = if stale {
+        (icons.closed.as_str(), "Last known: ")
+    } else {
+        (service_icon(state.status, icons), "")
     };
     let mut content = format!(
-        "{} **{name}**: {}",
-        status_icon(state.status),
+        "### {icon} {name}\n-# {prefix}{}",
         status_name(state.status)
     );
     if let Some(at) = state.last_incident {
         let label = if state.status == Status::Operational {
             "last incident"
         } else {
-            "since"
+            "started"
         };
-        content.push_str(&format!("\n-# {label} {}", relative(at)));
+        content.push_str(&format!(" · {label} {}", relative(at)));
     }
-    let button = match &state.incident {
-        Some(incident) => link("Incident details", &incident.url),
-        None => disabled("No current incident"),
-    };
-    row(content, button)
+    match &state.incident {
+        Some(incident) => row(content, link("Incident details", &incident.url)),
+        None => text(content),
+    }
+}
+
+fn service_icon(status: Status, icons: &Icons) -> &str {
+    match status {
+        Status::Operational => &icons.ok,
+        Status::Maintenance | Status::Degraded => &icons.warn,
+        Status::Outage => &icons.down,
+    }
 }
 
 // ----------------------------------------------------------------- alerts
@@ -515,23 +570,6 @@ fn link(label: &str, url: &str) -> Component {
     })
 }
 
-/// Discord needs a unique `custom_id` on each of these, even when disabled.
-fn disabled(label: &str) -> Component {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-
-    Component::Button(Button {
-        custom_id: Some(format!("none-{}", NEXT.fetch_add(1, Ordering::Relaxed))),
-        disabled: true,
-        emoji: None,
-        id: None,
-        label: Some(label.into()),
-        sku_id: None,
-        style: ButtonStyle::Secondary,
-        url: None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -557,12 +595,139 @@ mod tests {
                 .try_into_request()
                 .unwrap();
         }
-        discord
-            .create_message(Id::new(1))
-            .flags(PANEL_FLAGS)
-            .components(&panel(&State::default(), 1_798_826_400))
-            .try_into_request()
-            .unwrap();
+        for state in [State::default(), example(), outage()] {
+            discord
+                .create_message(Id::new(1))
+                .flags(PANEL_FLAGS)
+                .components(&panel(&state, &Icons::default(), NOW))
+                .try_into_request()
+                .unwrap();
+        }
+    }
+
+    const NOW: i64 = 1_798_826_400;
+
+    /// All services up, LIVE and PTU open, HOTFIX closed.
+    fn example() -> State {
+        let channel = |open, version, audience: Option<&str>| {
+            Some(Channel {
+                open,
+                version,
+                build: Some(13_486_822),
+                audience: audience.map(Into::into),
+                url: "https://robertsspaceindustries.com/spectrum/community/SC/forum/190048".into(),
+                changed_at: NOW - 9 * 86_400,
+                opened_at: None,
+                last_open: None,
+            })
+        };
+        let mut state = State::default();
+        state.channels.live = channel(true, Version(5, 0, 0), None);
+        state.channels.hotfix = channel(false, Version(5, 0, 0), None);
+        state.channels.ptu = channel(true, Version(5, 1, 0), Some("Wave 1"));
+        for service in rsi::Component::ALL {
+            state.components.insert(
+                service,
+                ComponentState {
+                    status: Status::Operational,
+                    incident: None,
+                    last_incident: Some(NOW - 2 * 86_400),
+                },
+            );
+        }
+        (state.patches_checked, state.status_checked) = (NOW - 90, NOW - 30);
+        state
+    }
+
+    fn outage() -> State {
+        let mut state = example();
+        let service = rsi::Component::PersistentUniverse;
+        let universe = state.components.get_mut(&service).unwrap();
+        *universe = ComponentState {
+            status: Status::Outage,
+            incident: Some(Incident {
+                title: "Sample incident".into(),
+                url: "https://status.robertsspaceindustries.com/".into(),
+            }),
+            last_incident: Some(NOW - 720),
+        };
+        state
+    }
+
+    /// The panel's text, top to bottom.
+    fn lines(state: &State) -> String {
+        let parts = panel(state, &Icons::default(), NOW);
+        let text = |component: &Component| match component {
+            Component::TextDisplay(text) => text.content.clone(),
+            _ => String::new(),
+        };
+        parts
+            .iter()
+            .map(|part| match part {
+                Component::Section(section) => text(&section.components[0]),
+                other => text(other),
+            })
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn panel_puts_the_important_part_first() {
+        let fine = lines(&example());
+        assert!(fine.starts_with("## 🟢 All systems operational\n"));
+        assert!(fine.find("LIVE 5.0.0") < fine.find("### 🟢 Platform"));
+        assert!(fine.ends_with(&format!("panel refreshed <t:{NOW}:R>")));
+
+        let mut state = outage();
+        let down = lines(&state);
+        assert!(down.starts_with("## 🔴 Persistent Universe is offline\n"));
+        assert!(down.find("### 🟢 Platform") < down.find("LIVE 5.0.0"));
+
+        let platform = rsi::Component::Platform;
+        state.components.get_mut(&platform).unwrap().status = Status::Degraded;
+        assert!(
+            lines(&state)
+                .starts_with("## 🔴 Persistent Universe is offline, Platform is degraded\n")
+        );
+    }
+
+    #[test]
+    fn panel_does_not_guess() {
+        let unknown = "## ⚪ Service status unknown\n";
+        assert!(lines(&State::default()).starts_with(unknown));
+
+        let mut state = example();
+        state.status_checked = NOW - crate::tracker::STALE_AFTER - 1;
+        let old = lines(&state);
+        assert!(old.starts_with(unknown));
+        assert!(old.contains("⚠️ Service status last checked"));
+        assert!(old.contains("### ⚪ Platform\n-# Last known: Operational"));
+
+        let mut state = example();
+        state.components.remove(&rsi::Component::Platform);
+        assert!(lines(&state).starts_with(unknown));
+    }
+
+    /// Posts both example panels: `TEST_CHANNEL_ID=... cargo test live_panel -- --ignored`
+    #[tokio::test]
+    #[ignore = "posts to Discord"]
+    async fn live_panel() {
+        crate::install_tls();
+        let vars = crate::config::Vars::load(".env", true).unwrap();
+        let channel = std::env::var("TEST_CHANNEL_ID").unwrap().parse().unwrap();
+        let discord = Client::new(vars.token().unwrap());
+        let icons = crate::icons::load(&discord).await.unwrap();
+        assert_eq!(crate::icons::load(&discord).await.unwrap(), icons);
+        println!("{icons:?}");
+        for state in [outage(), example()] {
+            discord
+                .create_message(channel)
+                .flags(PANEL_FLAGS)
+                .components(&panel(&state, &icons, NOW))
+                .await
+                .unwrap();
+        }
     }
 
     #[test]

@@ -29,9 +29,11 @@ The tracker reads public RSI pages. It needs no API key and no RSI login.
 | LIVE and HOTFIX builds | "Hotfix Central" post in the Spectrum patch-notes forum |
 | PTU builds and test waves | Patch notes posts in the same forum |
 
-It checks the status page every minute and the forum every two minutes.
+It checks the status page every minute and the forum every two minutes. The panel changes when something changes, and otherwise every 15 minutes, because Discord limits writes in announcement channels.
 
 The panel stays the last message in its channel. When something is posted below it, the bot deletes the panel and posts it again at the bottom, within a minute and without a notification.
+
+The panel's icons are emojis that belong to the bot. It uploads them itself the first time it runs. `assets/make_icons.py` draws them.
 
 There are eight alerts: version changed, channel opened, channel closed, audience changed, maintenance, degraded, outage and recovery.
 
